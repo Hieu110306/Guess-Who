@@ -146,12 +146,20 @@ io.on('connection', (socket) => {
     emitRoomState(room);
   });
 
-  socket.on('game:updateRemaining', ({ count }) => {
+  socket.on('game:updateRemaining', ({ count, flippedIds }) => {
     const room = rooms.findRoomBySocket(socket.id);
     if (!room) return;
     const p = room.players.find((pl) => pl.id === socket.id);
     if (!p) return;
-    p.remainingCount = Math.max(0, Math.min(room.deck.characters.length, Number(count) || 0));
+
+    const validIds = new Set(room.deck.characters.map((c) => c.id));
+    if (Array.isArray(flippedIds)) {
+      const cleanFlipped = [...new Set(flippedIds.filter((id) => validIds.has(id)))];
+      p.flippedIds = cleanFlipped;
+      p.remainingCount = Math.max(0, room.deck.characters.length - cleanFlipped.length);
+    } else {
+      p.remainingCount = Math.max(0, Math.min(room.deck.characters.length, Number(count) || 0));
+    }
     emitRoomState(room);
   });
 

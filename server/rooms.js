@@ -35,6 +35,7 @@ export class RoomManager {
           name: cleanHost,
           secretId: null,
           remainingCount: deck.characters.length,
+          flippedIds: [],
           readyForRematch: false,
           askedTraits: {},
         },
@@ -128,6 +129,7 @@ export class RoomManager {
       name: cleanName,
       secretId: null,
       remainingCount: room.deck.characters.length,
+      flippedIds: [],
       readyForRematch: false,
       askedTraits: {},
     });
@@ -141,6 +143,7 @@ export class RoomManager {
     for (const p of room.players) {
       p.secretId = null;
       p.remainingCount = chars.length;
+      p.flippedIds = [];
       p.readyForRematch = false;
       p.askedTraits = {};
     }
@@ -219,11 +222,13 @@ export class RoomManager {
       spectatorCount: room.spectators.length,
       spectatorName: spectatorMe?.name || null,
       // Safe public overview of both players (no secretId while playing!)
+      // flippedIds is only exposed to spectators (or after match finishes)
       playersInfo: room.players.map((p) => ({
         id: p.id,
         name: p.name,
         hasPicked: Boolean(p.secretId),
         remainingCount: p.remainingCount,
+        flippedIds: !isPlayer || room.status === 'finished' ? (p.flippedIds || []) : [],
         isTurn: room.turnSocketId === p.id,
         secretId: room.status === 'finished' ? p.secretId : null,
       })),

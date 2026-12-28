@@ -137,6 +137,7 @@ export default function GameRoom({
   const [copiedType, setCopiedType] = useState(null);
   const [confirmGuessChar, setConfirmGuessChar] = useState(null);
   const [mobileTab, setMobileTab] = useState('board'); // 'board' | 'ask' | 'chat'
+  const [spectatePlayerId, setSpectatePlayerId] = useState(null);
 
   const chatEndRef = useRef(null);
 
@@ -193,7 +194,10 @@ export default function GameRoom({
 
       const nextCount = characters.length - next.size;
       if (!isSolo) {
-        socket?.emit('game:updateRemaining', { count: nextCount });
+        socket?.emit('game:updateRemaining', {
+          count: nextCount,
+          flippedIds: Array.from(next),
+        });
       } else {
         setSoloState((s) =>
           s ? { ...s, me: { ...s.me, remainingCount: nextCount } } : s
@@ -511,6 +515,11 @@ export default function GameRoom({
   if (isSpectator) {
     const playersInfo = state.playersInfo || [];
     const winnerPlayer = playersInfo.find((p) => p.id === state.winnerSocketId);
+    const activePlayer =
+      playersInfo.find((p) => p.id === spectatePlayerId) || playersInfo[0] || null;
+    const activeFlippedSet = new Set(activePlayer?.flippedIds || []);
+    const activeFlippedCount = activeFlippedSet.size;
+    const activeRemainingCount = Math.max(0, characters.length - activeFlippedCount);
 
     return (
       <div className="game-page">
@@ -540,17 +549,57 @@ export default function GameRoom({
 
         <div className="game-main">
           <section className="board-panel">
+            {playersInfo.length > 0 && (
+              <div className="spectator-switcher" role="tablist" aria-label="Chọn người chơi để xem">
+                {playersInfo.map((p) => {
+                  const isActive = activePlayer?.id === p.id;
+                  const pFlipped = (p.flippedIds || []).length;
+                  const pRemain = Math.max(0, characters.length - pFlipped);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      className={`spectator-tab ${isActive ? 'active' : ''} ${p.isTurn && state.status === 'playing' ? 'is-turn' : ''}`}
+                      onClick={() => setSpectatePlayerId(p.id)}
+                    >
+                      <span className="spectator-tab-name">
+                        {p.isTurn && state.status === 'playing' && <span className="turn-dot" />}
+                        {p.name}
+                      </span>
+                      <span className="spectator-tab-meta">
+                        Còn {pRemain} · Đã úp {pFlipped}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             <div className="board-header">
               <span className="board-hint">
-                Bạn đang xem trực tiếp <strong>{state.name || `Phòng ${state.code}`}</strong> ({deck?.name}). Nhân vật bí mật sẽ được tiết lộ khi ván đấu kết thúc!
+                {activePlayer ? (
+                  <>
+                    Đang xem bàn thẻ của <strong>{activePlayer.name}</strong> ({state.name || `Phòng ${state.code}`}).
+                    {state.status !== 'finished' && ' Nhân vật bí mật sẽ được tiết lộ khi ván đấu kết thúc!'}
+                  </>
+                ) : (
+                  <>Đang chờ người chơi vào phòng...</>
+                )}
               </span>
+              {activePlayer && (
+                <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--teal)', whiteSpace: 'nowrap' }}>
+                  Còn {activeRemainingCount}/{characters.length} · Úp {activeFlippedCount}
+                </span>
+              )}
             </div>
             <div className={gridClass}>
               {characters.map((ch) => (
                 <BoardCard
                   key={ch.id}
                   character={ch}
-                  flipped={false}
+                  flipped={activeFlippedSet.has(ch.id)}
                   guessMode={false}
                   onClick={() => {}}
                 />
@@ -561,36 +610,47 @@ export default function GameRoom({
           <aside className="side-panel">
             <div className="side-card">
               <div style={{ fontWeight: 800, fontSize: '0.92rem', marginBottom: 10 }}>
-                Người chơi ({playersInfo.length}/2)
+                Người chơi ({playersInfo.length}/2) · Nhấn để đổi góc nhìn
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {playersInfo.map((p) => (
-                  <div
-                    key={p.id}
-                    className={`spectator-player-row ${p.isTurn && state.status === 'playing' ? 'is-turn' : ''}`}
-                  >
-                    <div>
-                      <strong>{p.name}</strong>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
-                        {state.status === 'picking'
-                          ? p.hasPicked
-                            ? '✓ Đã chọn nhân vật bí mật'
-                            : 'Đang chọn...'
-                          : `Còn ${p.remainingCount}/${characters.length} thẻ`}
+                {playersInfo.map((p) => {
+                  const isActive = activePlayer?.id === p.id;
+                  const pFlipped = (p.flippedIds || []).length;
+                  return (
+                    <button
+                      type="button"
+                      key={p.id}
+                      onClick={() => setSpectatePlayerId(p.id)}
+                      className={`spectator-player-row clickable ${p.isTurn && state.status === 'playing' ? 'is-turn' : ''} ${isActive ? 'selected' : ''}`}
+                    >
+                      <div style={{ textAlign: 'left' }}>
+                        <strong>
+                          {isActive ? '👁 ' : ''}
+                          {p.name}
+                        </strong>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
+                          {state.status === 'picking'
+                            ? p.hasPicked
+                              ? '✓ Đã chọn nhân vật bí mật'
+                              : 'Đang chọn...'
+                            : `Còn ${p.remainingCount}/${characters.length} · Đã úp ${pFlipped} thẻ`}
+                        </div>
                       </div>
-                    </div>
-                    {state.status === 'playing' && p.isTurn && (
-                      <span className="status-pill pill-my-turn" style={{ fontSize: '0.72rem', padding: '3px 8px' }}>
-                        Đang đi
-                      </span>
-                    )}
-                    {state.status === 'finished' && p.secretId && (
-                      <div style={{ width: 42, height: 42 }}>
-                        <Avatar character={characters.find((c) => c.id === p.secretId) || characters[0]} />
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {state.status === 'playing' && p.isTurn && (
+                          <span className="status-pill pill-my-turn" style={{ fontSize: '0.72rem', padding: '3px 8px' }}>
+                            Đang đi
+                          </span>
+                        )}
+                        {state.status === 'finished' && p.secretId && (
+                          <div style={{ width: 42, height: 42 }}>
+                            <Avatar character={characters.find((c) => c.id === p.secretId) || characters[0]} />
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -755,7 +815,12 @@ export default function GameRoom({
                   className="btn btn-ghost btn-sm"
                   onClick={() => {
                     setFlippedIds(new Set());
-                    if (!isSolo) socket?.emit('game:updateRemaining', { count: characters.length });
+                    if (!isSolo) {
+                      socket?.emit('game:updateRemaining', {
+                        count: characters.length,
+                        flippedIds: [],
+                      });
+                    }
                   }}
                 >
                   <RotateCcw size={14} /> Mở lại hết

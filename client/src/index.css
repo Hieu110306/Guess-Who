@@ -1318,6 +1318,7 @@ button {
 }
 
 .spectator-player-row {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1326,11 +1327,81 @@ button {
   border-radius: 14px;
   background: var(--surface-soft);
   border: 1.5px solid var(--border);
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.spectator-player-row.clickable {
+  cursor: pointer;
+}
+
+.spectator-player-row.clickable:hover {
+  border-color: #94a3b8;
 }
 
 .spectator-player-row.is-turn {
   background: #f0fdfa;
   border-color: #5eead4;
+}
+
+.spectator-player-row.selected {
+  background: #eef2ff;
+  border-color: #6366f1;
+  box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.18);
+}
+
+.spectator-switcher {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.spectator-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 12px;
+  border-radius: 13px;
+  border: 2px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.1s ease;
+}
+
+.spectator-tab:hover {
+  border-color: #94a3b8;
+}
+
+.spectator-tab.active {
+  background: #eef2ff;
+  border-color: #6366f1;
+  box-shadow: 0 2px 0 #4f46e5;
+}
+
+.spectator-tab-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 800;
+  font-size: 0.9rem;
+}
+
+.spectator-tab-meta {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.turn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--teal);
+  display: inline-block;
+  flex-shrink: 0;
 }
 
 /* ---------- Mobile Controls (Hidden on Desktop) ---------- */
