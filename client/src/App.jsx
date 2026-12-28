@@ -17,12 +17,12 @@ export default function App() {
 
   const [mode, setMode] = useState('lobby'); // 'lobby' | 'online' | 'solo' | 'local'
   const [roomState, setRoomState] = useState(null);
+  const [publicRooms, setPublicRooms] = useState([]);
   const [error, setError] = useState('');
   const [connecting, setConnecting] = useState(false);
 
   const socketRef = useRef(null);
 
-  // Read ?room=XXXXX from invite link
   const initialRoomCode = useMemo(() => {
     const params = new URLSearchParams(window.location.search);
     return (params.get('room') || '').toUpperCase().slice(0, 6);
@@ -47,12 +47,15 @@ export default function App() {
       autoConnect: true,
     });
 
+    socket.on('lobby:rooms', (list) => {
+      if (Array.isArray(list)) setPublicRooms(list);
+    });
+
     socket.on('room:state', (nextState) => {
       setRoomState(nextState);
     });
 
     socket.on('connect_error', () => {
-      setError('Không kết nối được tới máy chủ. Hãy chắc chắn server đang chạy (npm start).');
       setConnecting(false);
     });
 
@@ -60,11 +63,24 @@ export default function App() {
     return socket;
   };
 
+  // Connect on mount so the live room list updates automatically
   useEffect(() => {
+    const socket = ensureSocket();
+    socket.emit('lobby:list', (res) => {
+      if (Array.isArray(res?.rooms)) setPublicRooms(res.rooms);
+    });
     return () => {
-      socketRef.current?.disconnect();
+      socket.disconnect();
+      socketRef.current = null;
     };
   }, []);
+
+  const handleRefreshRooms = () => {
+    const socket = ensureSocket();
+    socket.emit('lobby:list', (res) => {
+      if (Array.isArray(res?.rooms)) setPublicRooms(res.rooms);
+    });
+  };
 
   const handleSaveDecks = (next) => {
     saveCustomDecks(next);
@@ -74,7 +90,7 @@ export default function App() {
     }
   };
 
-  const handleCreateRoom = () => {
+  const handleCreateRoom = ({ roomName = '', password = '' } = {}) => {
     setError('');
     setConnecting(true);
     const socket = ensureSocket();
@@ -82,6 +98,8 @@ export default function App() {
       'room:create',
       {
         playerName: playerName.trim() || 'Chủ phòng',
+        roomName,
+        password,
         deck: selectedDeck,
       },
       (res) => {
@@ -96,10 +114,11 @@ export default function App() {
     );
   };
 
-  const handleJoinRoom = (code) => {
+  const handleJoinRoom = (code, { password = '', asSpectator = false } = {}, onResult) => {
     const clean = (code || '').trim().toUpperCase();
     if (!clean) {
       setError('Hãy nhập mã phòng.');
+      onResult?.({ error: 'Hãy nhập mã phòng.' });
       return;
     }
     setError('');
@@ -109,16 +128,20 @@ export default function App() {
       'room:join',
       {
         code: clean,
-        playerName: playerName.trim() || 'Người chơi 2',
+        playerName: playerName.trim() || (asSpectator ? 'Khán giả' : 'Người chơi 2'),
+        password,
+        asSpectator,
       },
       (res) => {
         setConnecting(false);
         if (res?.error) {
           setError(res.error);
+          onResult?.(res);
           return;
         }
         setRoomState(res.state);
         setMode('online');
+        onResult?.({ ok: true });
       }
     );
   };
@@ -155,6 +178,8 @@ export default function App() {
           selectedDeckId={selectedDeckId}
           onSelectDeck={setSelectedDeckId}
           initialRoomCode={initialRoomCode}
+          publicRooms={publicRooms}
+          onRefreshRooms={handleRefreshRooms}
           error={error}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}

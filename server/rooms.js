@@ -13,30 +13,38 @@ export class RoomManager {
     this.rooms = new Map();
   }
 
-  createRoom({ hostSocketId, playerName, deck }) {
+  createRoom({ hostSocketId, playerName, roomName, password, deck }) {
     let code = generateRoomCode(5);
     while (this.rooms.has(code)) {
       code = generateRoomCode(5);
     }
 
+    const cleanHost = (playerName || '').trim().slice(0, 24) || 'Người chơi 1';
+    const cleanPassword = (password || '').trim().slice(0, 32);
+    const cleanRoomName = (roomName || '').trim().slice(0, 36) || `Phòng của ${cleanHost}`;
+
     const room = {
       code,
+      name: cleanRoomName,
+      password: cleanPassword,
       deck,
-      status: 'waiting', // waiting | playing | finished
+      status: 'waiting', // waiting | picking | playing | finished
       players: [
         {
           id: hostSocketId,
-          name: playerName || 'Người chơi 1',
+          name: cleanHost,
           secretId: null,
           remainingCount: deck.characters.length,
           readyForRematch: false,
+          askedTraits: {},
         },
       ],
+      spectators: [],
       turnSocketId: null,
       winnerSocketId: null,
       lastResult: null,
       messages: [],
-      pendingQuestion: null, // { id, fromId, fromName, text }
+      pendingQuestion: null,
       createdAt: Date.now(),
     };
 
@@ -51,28 +59,81 @@ export class RoomManager {
 
   findRoomBySocket(socketId) {
     for (const room of this.rooms.values()) {
-      if (room.players.some((p) => p.id === socketId)) {
+      if (
+        room.players.some((p) => p.id === socketId) ||
+        room.spectators.some((s) => s.id === socketId)
+      ) {
         return room;
       }
     }
     return null;
   }
 
-  joinRoom(code, { socketId, playerName }) {
+  listPublicRooms() {
+    const list = [];
+    for (const room of this.rooms.values()) {
+      if (room.players.length === 0) continue;
+      list.push({
+        code: room.code,
+        name: room.name,
+        hasPassword: Boolean(room.password),
+        status: room.status,
+        deckName: room.deck?.name || 'Bộ cổ điển',
+        cardCount: room.deck?.characters?.length || 0,
+        playerCount: room.players.length,
+        playerNames: room.players.map((p) => p.name),
+        spectatorCount: room.spectators.length,
+        createdAt: room.createdAt,
+      });
+    }
+    // Sort waiting rooms first, then newest first
+    return list.sort((a, b) => {
+      const aOpen = a.playerCount < 2 ? 0 : 1;
+      const bOpen = b.playerCount < 2 ? 0 : 1;
+      if (aOpen !== bOpen) return aOpen - bOpen;
+      return b.createdAt - a.createdAt;
+    });
+  }
+
+  joinRoom(code, { socketId, playerName, password, asSpectator = false }) {
     const room = this.getRoom(code);
     if (!room) return { error: 'Không tìm thấy phòng này. Hãy kiểm tra lại mã phòng!' };
-    if (room.players.length >= 2) return { error: 'Phòng đã đủ 2 người chơi!' };
+
+    if (room.password && room.password !== (password || '').trim()) {
+      return {
+        error: 'Mật khẩu phòng không chính xác!',
+        needPassword: true,
+      };
+    }
+
+    const cleanName = (playerName || '').trim().slice(0, 24) || (asSpectator ? 'Khán giả' : 'Người chơi 2');
+
+    if (asSpectator) {
+      room.spectators.push({ id: socketId, name: cleanName });
+      room.messages.push({
+        id: `sys-${Date.now()}`,
+        type: 'system',
+        text: `👁 ${cleanName} đã vào xem trận đấu (Khán giả).`,
+        time: Date.now(),
+      });
+      return { room, role: 'spectator' };
+    }
+
+    if (room.players.length >= 2) {
+      return { error: 'Phòng đã đủ 2 người chơi! Bạn có thể chọn vào làm Khán giả để xem.' };
+    }
 
     room.players.push({
       id: socketId,
-      name: playerName || 'Người chơi 2',
+      name: cleanName,
       secretId: null,
       remainingCount: room.deck.characters.length,
       readyForRematch: false,
+      askedTraits: {},
     });
 
     this.startMatch(room);
-    return { room };
+    return { room, role: 'player' };
   }
 
   startMatch(room) {
@@ -81,7 +142,7 @@ export class RoomManager {
       p.secretId = null;
       p.remainingCount = chars.length;
       p.readyForRematch = false;
-      p.askedTraits = {}; // { [traitId]: true/false }
+      p.askedTraits = {};
     }
     room.status = 'picking';
     room.winnerSocketId = null;
@@ -98,41 +159,74 @@ export class RoomManager {
     ];
   }
 
-  removePlayer(socketId) {
+  removeParticipant(socketId) {
     const room = this.findRoomBySocket(socketId);
     if (!room) return null;
 
-    room.players = room.players.filter((p) => p.id !== socketId);
-    if (room.players.length === 0) {
-      this.rooms.delete(room.code);
-      return { roomCode: room.code, deleted: true };
+    const wasPlayer = room.players.some((p) => p.id === socketId);
+    if (wasPlayer) {
+      const leaving = room.players.find((p) => p.id === socketId);
+      room.players = room.players.filter((p) => p.id !== socketId);
+      if (room.players.length === 0) {
+        this.rooms.delete(room.code);
+        return { roomCode: room.code, deleted: true };
+      }
+
+      room.status = 'waiting';
+      room.pendingQuestion = null;
+      room.messages.push({
+        id: `sys-${Date.now()}`,
+        type: 'system',
+        text: `${leaving?.name || 'Đối thủ'} đã rời phòng. Đang chờ người chơi mới vào lại...`,
+        time: Date.now(),
+      });
+      return { room, deleted: false, wasPlayer: true };
     }
 
-    room.status = 'waiting';
-    room.pendingQuestion = null;
-    room.messages.push({
-      id: `sys-${Date.now()}`,
-      type: 'system',
-      text: 'Đối thủ đã rời phòng. Bạn có thể chờ người mới vào lại bằng mã phòng.',
-      time: Date.now(),
-    });
-    return { room, deleted: false };
+    // Was a spectator
+    const spec = room.spectators.find((s) => s.id === socketId);
+    room.spectators = room.spectators.filter((s) => s.id !== socketId);
+    if (spec) {
+      room.messages.push({
+        id: `sys-${Date.now()}`,
+        type: 'system',
+        text: `${spec.name} đã rời khỏi vị trí khán giả.`,
+        time: Date.now(),
+      });
+    }
+    return { room, deleted: false, wasPlayer: false };
   }
 
-  serializeForPlayer(room, socketId) {
-    const me = room.players.find((p) => p.id === socketId);
-    const opponent = room.players.find((p) => p.id !== socketId);
+  serializeForSocket(room, socketId) {
+    const isPlayer = room.players.some((p) => p.id === socketId);
+    const me = isPlayer ? room.players.find((p) => p.id === socketId) : null;
+    const opponent = isPlayer ? room.players.find((p) => p.id !== socketId) : null;
+    const spectatorMe = !isPlayer ? room.spectators.find((s) => s.id === socketId) : null;
 
     return {
       code: room.code,
+      name: room.name,
+      hasPassword: Boolean(room.password),
+      role: isPlayer ? 'player' : 'spectator',
       deck: room.deck,
       status: room.status,
       turnSocketId: room.turnSocketId,
-      isMyTurn: room.turnSocketId === socketId,
+      isMyTurn: isPlayer && room.turnSocketId === socketId,
       winnerSocketId: room.winnerSocketId,
       lastResult: room.lastResult,
       pendingQuestion: room.pendingQuestion,
       messages: room.messages.slice(-100),
+      spectatorCount: room.spectators.length,
+      spectatorName: spectatorMe?.name || null,
+      // Safe public overview of both players (no secretId while playing!)
+      playersInfo: room.players.map((p) => ({
+        id: p.id,
+        name: p.name,
+        hasPicked: Boolean(p.secretId),
+        remainingCount: p.remainingCount,
+        isTurn: room.turnSocketId === p.id,
+        secretId: room.status === 'finished' ? p.secretId : null,
+      })),
       me: me
         ? {
             id: me.id,
@@ -148,7 +242,6 @@ export class RoomManager {
             id: opponent.id,
             name: opponent.name,
             hasPicked: Boolean(opponent.secretId),
-            // Only reveal opponent secret when match is finished!
             secretId: room.status === 'finished' ? opponent.secretId : null,
             remainingCount: opponent.remainingCount,
             readyForRematch: opponent.readyForRematch,

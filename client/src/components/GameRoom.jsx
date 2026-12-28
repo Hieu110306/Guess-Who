@@ -4,6 +4,7 @@ import {
   Bot,
   Check,
   Copy,
+  Eye,
   HelpCircle,
   LayoutGrid,
   Link2,
@@ -459,8 +460,16 @@ export default function GameRoom({
 
   if (!state) return null;
 
-  // ---------------- Waiting Room (Online) ----------------
-  if (!isSolo && state.status === 'waiting') {
+  const isSpectator = !isSolo && state?.role === 'spectator';
+  const gridClass =
+    characters.length <= 12
+      ? 'board-grid cols-4'
+      : characters.length <= 15
+      ? 'board-grid cols-5'
+      : 'board-grid';
+
+  // ---------------- Waiting Room (Online Player only) ----------------
+  if (!isSolo && !isSpectator && state.status === 'waiting') {
     return (
       <div className="game-page">
         <div className="waiting-card">
@@ -493,6 +502,142 @@ export default function GameRoom({
               <ArrowLeft size={16} /> Quay lại sảnh
             </button>
           </div>
+        </div>
+      </div>
+    );
+  }
+
+  // ---------------- Spectator Live View (Online Khán giả) ----------------
+  if (isSpectator) {
+    const playersInfo = state.playersInfo || [];
+    const winnerPlayer = playersInfo.find((p) => p.id === state.winnerSocketId);
+
+    return (
+      <div className="game-page">
+        <header className="game-topbar">
+          <div className="topbar-left">
+            <button className="btn btn-secondary btn-sm" onClick={onLeave}>
+              <ArrowLeft size={16} /> Sảnh
+            </button>
+            <span className="room-code-chip">
+              <Eye size={15} /> KHÁN GIẢ · #{state.code}
+            </span>
+            {state.spectatorCount > 0 && (
+              <span className="spectator-chip">
+                <Eye size={14} /> {state.spectatorCount} đang xem
+              </span>
+            )}
+          </div>
+          <div className="topbar-right">
+            <span className="status-pill pill-spectator">
+              {state.status === 'waiting' && '● Đang chờ đủ 2 người chơi'}
+              {state.status === 'picking' && '● Hai người chơi đang chọn nhân vật bí mật'}
+              {state.status === 'playing' && `● Đang diễn ra: lượt của ${playersInfo.find((p) => p.isTurn)?.name || '...'}`}
+              {state.status === 'finished' && `● Kết thúc: ${winnerPlayer?.name || 'Người chơi'} chiến thắng!`}
+            </span>
+          </div>
+        </header>
+
+        <div className="game-main">
+          <section className="board-panel">
+            <div className="board-header">
+              <span className="board-hint">
+                Bạn đang xem trực tiếp <strong>{state.name || `Phòng ${state.code}`}</strong> ({deck?.name}). Nhân vật bí mật sẽ được tiết lộ khi ván đấu kết thúc!
+              </span>
+            </div>
+            <div className={gridClass}>
+              {characters.map((ch) => (
+                <BoardCard
+                  key={ch.id}
+                  character={ch}
+                  flipped={false}
+                  guessMode={false}
+                  onClick={() => {}}
+                />
+              ))}
+            </div>
+          </section>
+
+          <aside className="side-panel">
+            <div className="side-card">
+              <div style={{ fontWeight: 800, fontSize: '0.92rem', marginBottom: 10 }}>
+                Người chơi ({playersInfo.length}/2)
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {playersInfo.map((p) => (
+                  <div
+                    key={p.id}
+                    className={`spectator-player-row ${p.isTurn && state.status === 'playing' ? 'is-turn' : ''}`}
+                  >
+                    <div>
+                      <strong>{p.name}</strong>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>
+                        {state.status === 'picking'
+                          ? p.hasPicked
+                            ? '✓ Đã chọn nhân vật bí mật'
+                            : 'Đang chọn...'
+                          : `Còn ${p.remainingCount}/${characters.length} thẻ`}
+                      </div>
+                    </div>
+                    {state.status === 'playing' && p.isTurn && (
+                      <span className="status-pill pill-my-turn" style={{ fontSize: '0.72rem', padding: '3px 8px' }}>
+                        Đang đi
+                      </span>
+                    )}
+                    {state.status === 'finished' && p.secretId && (
+                      <div style={{ width: 42, height: 42 }}>
+                        <Avatar character={characters.find((c) => c.id === p.secretId) || characters[0]} />
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="side-card chat-box">
+              <div style={{ fontWeight: 800, fontSize: '0.9rem', marginBottom: 8 }}>
+                Diễn biến & Chat khán giả
+              </div>
+              <div className="chat-messages">
+                {state.messages.map((m) => {
+                  let cls = 'msg-bubble ';
+                  if (m.type === 'system') cls += 'msg-system';
+                  else if (m.type === 'question') cls += 'msg-question';
+                  else if (m.type === 'answer') cls += m.isYes ? 'msg-answer-yes' : 'msg-answer-no';
+                  else cls += 'msg-chat';
+
+                  return (
+                    <div className={cls} key={m.id}>
+                      {m.type !== 'system' && <div className="msg-sender">{m.senderName}</div>}
+                      <div>{m.text}</div>
+                    </div>
+                  );
+                })}
+                <div ref={chatEndRef} />
+              </div>
+
+              <form
+                className="ask-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = questionInput.trim();
+                  if (!clean) return;
+                  socket?.emit('game:chat', { text: clean });
+                  setQuestionInput('');
+                }}
+              >
+                <input
+                  className="input"
+                  placeholder="Nhắn tin cổ vũ..."
+                  value={questionInput}
+                  onChange={(e) => setQuestionInput(e.target.value)}
+                />
+                <button className="btn btn-primary btn-sm" type="submit" disabled={!questionInput.trim()}>
+                  <Send size={16} />
+                </button>
+              </form>
+            </div>
+          </aside>
         </div>
       </div>
     );
@@ -532,13 +677,6 @@ export default function GameRoom({
     state.isMyTurn &&
     !state.pendingQuestion;
 
-  const gridClass =
-    characters.length <= 12
-      ? 'board-grid cols-4'
-      : characters.length <= 15
-      ? 'board-grid cols-5'
-      : 'board-grid';
-
   return (
     <div className="game-page">
       {/* Top Bar */}
@@ -556,6 +694,11 @@ export default function GameRoom({
               {copiedType === 'link' ? <Check size={15} /> : <Link2 size={15} />}
               {copiedType === 'link' ? 'Đã copy' : 'Link mời'}
             </button>
+          )}
+          {!isSolo && state.spectatorCount > 0 && (
+            <span className="spectator-chip" title="Số khán giả đang xem">
+              <Eye size={14} /> {state.spectatorCount}
+            </span>
           )}
         </div>
 

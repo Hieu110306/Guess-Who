@@ -20,20 +20,31 @@ const io = new Server(server, {
     origin: '*',
     methods: ['GET', 'POST'],
   },
-  // Allow syncing custom deck DataURL images smoothly
   maxHttpBufferSize: 10 * 1024 * 1024,
 });
 
 const rooms = new RoomManager();
 
+function emitLobbyRooms() {
+  io.emit('lobby:rooms', rooms.listPublicRooms());
+}
+
 function emitRoomState(room) {
   for (const p of room.players) {
-    io.to(p.id).emit('room:state', rooms.serializeForPlayer(room, p.id));
+    io.to(p.id).emit('room:state', rooms.serializeForSocket(room, p.id));
   }
+  for (const s of room.spectators) {
+    io.to(s.id).emit('room:state', rooms.serializeForSocket(room, s.id));
+  }
+  emitLobbyRooms();
 }
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, activeRooms: rooms.rooms.size });
+});
+
+app.get('/api/rooms', (_req, res) => {
+  res.json({ rooms: rooms.listPublicRooms() });
 });
 
 // Serve built client in production if dist exists
@@ -44,52 +55,67 @@ app.get('/{*splat}', (_req, res) => {
 });
 
 io.on('connection', (socket) => {
-  socket.on('room:create', ({ playerName, deck }, cb) => {
+  // Send live room list immediately on connect
+  socket.emit('lobby:rooms', rooms.listPublicRooms());
+
+  socket.on('lobby:list', (cb) => {
+    cb?.({ rooms: rooms.listPublicRooms() });
+  });
+
+  socket.on('room:create', ({ playerName, roomName, password, deck }, cb) => {
     try {
       if (!deck || !Array.isArray(deck.characters) || deck.characters.length < 4) {
         return cb?.({ error: 'Bộ nhân vật cần ít nhất 4 thẻ!' });
       }
-      // Clean up previous room if any
-      const prev = rooms.removePlayer(socket.id);
+      const prev = rooms.removeParticipant(socket.id);
       if (prev && !prev.deleted) emitRoomState(prev.room);
 
       const room = rooms.createRoom({
         hostSocketId: socket.id,
-        playerName: (playerName || '').trim().slice(0, 24) || 'Người chơi 1',
+        playerName,
+        roomName,
+        password,
         deck,
       });
       socket.join(room.code);
-      const state = rooms.serializeForPlayer(room, socket.id);
+      const state = rooms.serializeForSocket(room, socket.id);
+      emitLobbyRooms();
       cb?.({ ok: true, state });
-    } catch (err) {
+    } catch {
       cb?.({ error: 'Không thể tạo phòng. Vui lòng thử lại.' });
     }
   });
 
-  socket.on('room:join', ({ code, playerName }, cb) => {
+  socket.on('room:join', ({ code, playerName, password, asSpectator }, cb) => {
     try {
-      const prev = rooms.removePlayer(socket.id);
+      const prev = rooms.removeParticipant(socket.id);
       if (prev && !prev.deleted) emitRoomState(prev.room);
 
       const result = rooms.joinRoom(code, {
         socketId: socket.id,
-        playerName: (playerName || '').trim().slice(0, 24) || 'Người chơi 2',
+        playerName,
+        password,
+        asSpectator: Boolean(asSpectator),
       });
-      if (result.error) return cb?.({ error: result.error });
+      if (result.error) {
+        emitLobbyRooms();
+        return cb?.({ error: result.error, needPassword: result.needPassword });
+      }
 
       socket.join(result.room.code);
       emitRoomState(result.room);
-      cb?.({ ok: true, state: rooms.serializeForPlayer(result.room, socket.id) });
-    } catch (err) {
+      cb?.({ ok: true, state: rooms.serializeForSocket(result.room, socket.id) });
+    } catch {
       cb?.({ error: 'Không thể vào phòng. Vui lòng thử lại.' });
     }
   });
 
   socket.on('room:leave', () => {
-    const res = rooms.removePlayer(socket.id);
-    if (res && !res.deleted) {
-      socket.leave(res.room.code);
-      emitRoomState(res.room);
+    const res = rooms.removeParticipant(socket.id);
+    if (res) {
+      socket.leave(res.roomCode || res.room?.code);
+      if (!res.deleted) emitRoomState(res.room);
+      else emitLobbyRooms();
     }
   });
 
@@ -97,7 +123,7 @@ io.on('connection', (socket) => {
     const room = rooms.findRoomBySocket(socket.id);
     if (!room || room.status !== 'picking') return;
     const me = room.players.find((p) => p.id === socket.id);
-    if (!me) return;
+    if (!me) return; // Spectators cannot pick
     const exists = room.deck.characters.some((c) => c.id === characterId);
     if (!exists) return;
 
@@ -199,11 +225,8 @@ io.on('connection', (socket) => {
     const room = rooms.findRoomBySocket(socket.id);
     if (!room || room.status !== 'playing') return;
     if (!room.pendingQuestion) return;
-    if (room.pendingQuestion.fromId === socket.id) return;
-
     const me = room.players.find((p) => p.id === socket.id);
-    const questioner = room.players.find((p) => p.id === room.pendingQuestion.fromId);
-    if (!me || !questioner) return;
+    if (!me || room.pendingQuestion.fromId === socket.id) return;
 
     const isYes = answer === 'yes';
     room.messages.push({
@@ -216,7 +239,6 @@ io.on('connection', (socket) => {
       time: Date.now(),
     });
     room.pendingQuestion = null;
-    // After answering, it becomes the answering player's turn to ask/guess
     room.turnSocketId = socket.id;
     emitRoomState(room);
   });
@@ -226,29 +248,20 @@ io.on('connection', (socket) => {
     if (!room) return;
     const clean = (text || '').trim().slice(0, 200);
     if (!clean) return;
-    const me = room.players.find((p) => p.id === socket.id);
-    if (!me) return;
+    const player = room.players.find((p) => p.id === socket.id);
+    const spectator = room.spectators.find((s) => s.id === socket.id);
+    if (!player && !spectator) return;
 
+    const senderName = player ? player.name : `👁 ${spectator.name} (Khán giả)`;
     room.messages.push({
       id: `m-${Date.now()}`,
       type: 'chat',
       senderId: socket.id,
-      senderName: me.name,
+      senderName,
       text: clean,
       time: Date.now(),
     });
     emitRoomState(room);
-  });
-
-  socket.on('game:endTurn', () => {
-    const room = rooms.findRoomBySocket(socket.id);
-    if (!room || room.status !== 'playing') return;
-    if (room.turnSocketId !== socket.id || room.pendingQuestion) return;
-    const other = room.players.find((p) => p.id !== socket.id);
-    if (other) {
-      room.turnSocketId = other.id;
-      emitRoomState(room);
-    }
   });
 
   socket.on('game:guess', ({ characterId }) => {
@@ -298,9 +311,10 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
-    const res = rooms.removePlayer(socket.id);
-    if (res && !res.deleted) {
-      emitRoomState(res.room);
+    const res = rooms.removeParticipant(socket.id);
+    if (res) {
+      if (!res.deleted) emitRoomState(res.room);
+      else emitLobbyRooms();
     }
   });
 });
